@@ -1,7 +1,7 @@
 // Name: OriginChats
 // Author: Mistium
 // Description: Make bots and clients for OriginChats servers, no JSON needed
-// Version: v2
+// Version: v2.1
 
 // License: MPL-2.0
 // This Source Code is subject to the terms of the Mozilla Public License, v2.0,
@@ -65,6 +65,17 @@
       iframe.src = url.href;
       document.body.appendChild(iframe);
     });
+
+  // A server's validator key is "originChats-<its url>-<random token>", and the token can itself
+  // contain "-", so read the key from the front: it has to start with our host, ended by "-" or "/".
+  const KEY_SCHEMES = ["https", "http", "wss", "ws"];
+  const keyNamesHost = (key, host) => {
+    const lower = key.toLowerCase();
+    return Boolean(host) && KEY_SCHEMES.some((scheme) => {
+      const start = `originchats-${scheme}://${host}`;
+      return lower.length > start.length + 1 && lower.startsWith(start) && "-/".includes(lower[start.length]);
+    });
+  };
 
   // "wss://host/", "https://host", "host" -> "wss://host/"
   const socketURL = (text) => {
@@ -565,12 +576,7 @@
         const key = str(this.handshake?.validator_key);
         // The key names the server it was made for. Refuse to sign in if that isn't the server
         // we connected to, or a server could make us log in to a different one.
-        const match = /^originChats-(.+)-[^-]+$/.exec(key);
-        let keyHost = null;
-        try {
-          keyHost = match && new URL(match[1]).host;
-        } catch {}
-        if (!keyHost || keyHost !== this.url?.host) throw new Error("Server identity mismatch, not logging in");
+        if (!keyNamesHost(key, this.url?.host)) throw new Error("Server identity mismatch, not logging in");
         const data = await fetchJSON(
           `https://api.rotur.dev/generate_validator?auth=${encodeURIComponent(auth.token)}&key=${encodeURIComponent(key)}`
         );
