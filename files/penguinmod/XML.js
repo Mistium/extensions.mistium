@@ -13,6 +13,9 @@
   const BlockType = Scratch.BlockType;
   const ArgumentType = Scratch.ArgumentType;
 
+  // Elements in this document never run scripts, load images or fire event handlers, unlike ones made in the page
+  const inertDocument = document.implementation.createHTMLDocument("");
+
   class Extension {
       getInfo() {
           return {
@@ -121,13 +124,13 @@
       }
 
       _StringToXML(str) {
-          var div = document.createElement('div');
-          div.innerHTML = str.trim();
-          return div.firstChild;
+          var template = inertDocument.createElement('template');
+          template.innerHTML = str.trim();
+          return template.content.firstChild;
       }
 
       createNewXML({ROOT}, util) {
-          this.xmlsInGeneration.unshift(document.createElement(ROOT))
+          this.xmlsInGeneration.unshift(inertDocument.createElement(ROOT))
           util.startBranch(1, false)
       }
 
