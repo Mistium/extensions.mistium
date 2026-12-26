@@ -2,7 +2,8 @@
 // ID: jwArray
 // Description: An array value type with blocks to build, read, change, loop over and sort arrays.
 // By: jwklong
-// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/9c8e446108b000e6f251d7747931e632bc213d2d/src/extensions/jwArray
+// Credits: SharkPool (for each code)
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/jwArray
 // Ported to work outside PenguinMod by Mistium
 // License: MPL-2.0
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -45,11 +46,14 @@
         native,
         // call on each custom value class: class.prototype gets toJSON writing PenguinMod's format
         saveable(Class) {
-          if (native || Class.prototype.toJSON) return;
+          const plain = Class.prototype.toJSON;
+          if (native || (plain && "plain" in plain)) return;
           Class.prototype.toJSON = function () {
             const serializer = runtime.serializers[this.customId];
             return serializer ? { customType: true, typeId: this.customId, serialized: serializer.serialize(this) } : String(this);
           };
+          // what JSON.stringify gives in PenguinMod: the class's own toJSON, if it has one
+          Class.prototype.toJSON.plain = plain;
         },
       };
       return (runtime.pmTypesShim = shim);
@@ -109,6 +113,26 @@
         const result = register.apply(this, args);
         revive();
         return result;
+      };
+    })();
+
+    // Show custom values as their text in reporter bubbles and monitors, like PenguinMod, instead of as JSON.
+    (() => {
+      const runtime = Scratch.vm.runtime;
+      if (pmTypes.native || runtime.pmTypesReport) return;
+      runtime.pmTypesReport = true;
+      const isCustom = (value) => value && typeof value === "object" && runtime.serializers[value.customId];
+      const { visualReport, requestUpdateMonitor } = runtime;
+      runtime.visualReport = function (...args) {
+        const last = args.length - 1;
+        if (isCustom(args[last])) args[last] = String(args[last]);
+        return visualReport.apply(this, args);
+      };
+      runtime.requestUpdateMonitor = function (monitor) {
+        const isMap = typeof monitor.get === "function";
+        const value = isMap ? monitor.get("value") : monitor.value;
+        if (isCustom(value)) monitor = isMap ? monitor.set("value", String(value)) : { ...monitor, value: String(value) };
+        return requestUpdateMonitor.call(this, monitor);
       };
     })();
 
@@ -205,6 +229,13 @@
         return x !== null && typeof x === "object" && [null, Object.prototype].includes(Object.getPrototypeOf(x));
     }
 
+    // The class's own toJSON, not the one pmTypes adds for saving
+    const plainToJSON = (x) => {
+        const toJSON = x !== null && typeof x === "object" && x.toJSON
+        if (typeof toJSON !== "function") return null
+        return "plain" in toJSON ? toJSON.plain : toJSON
+    }
+
     class ArrayType {
         customId = "jwArray"
 
@@ -222,8 +253,9 @@
             if (x instanceof ArrayType) return readOnly ? x : new ArrayType([...x.array], true)
             if (x instanceof Array) return readOnly ? new ArrayType(x) : new ArrayType([...x])
             if (x === "" || x === null || x === undefined) return new ArrayType([], true)
-            if (typeof x == "object" && typeof x.toJSON == "function") {
-                let parsed = x.toJSON()
+            const toJSON = plainToJSON(x)
+            if (toJSON) {
+                let parsed = toJSON.call(x)
                 if (parsed instanceof Array) return new ArrayType(parsed)
                 if (isObject(parsed)) return new ArrayType(Object.values(parsed))
                 return new ArrayType([parsed])
@@ -238,7 +270,7 @@
         static validArray(x) {
             if (x instanceof ArrayType) return true;
             if (x instanceof Array) return true;
-            if (typeof x == "object" && typeof x.toJSON == "function") return true;
+            if (plainToJSON(x)) return true;
             try {
                 let parsed = JSON.parse(Cast.toString(x));
                 if (parsed instanceof Array) return true;
@@ -285,7 +317,8 @@
         toJSON() {
             return this.array.map(v => {
                 if (typeof v == "object" && v !== null) {
-                    if (v.toJSON && typeof v.toJSON == "function") return v.toJSON()
+                    const toJSON = plainToJSON(v)
+                    if (toJSON) return toJSON.call(v)
                     if (v.toString && typeof v.toString == "function") return v.toString()
                     return JSON.stringify(v)
                 }
@@ -1012,5 +1045,28 @@
         }
     }
 
-    Scratch.extensions.register(new Extension());
+    // PenguinMod converts every input to the type its block declares before running it. Other editors pass
+    // inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+    const matchPenguinModInputs = (extension, raw = []) => {
+      const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+      const { blocks, menus = {} } = extension.getInfo();
+      const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+      for (const name of names) {
+        const run = extension[name];
+        if (typeof run !== "function") continue;
+        extension[name] = function (args, util, block) {
+          if (block && block.arguments && !raw.includes(block.opcode)) {
+            for (const [key, input] of Object.entries(block.arguments)) {
+              const type = types[input.type];
+              if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+              args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+            }
+          }
+          return run.call(this, args, util, block);
+        };
+      }
+      return extension;
+    };
+
+    Scratch.extensions.register(matchPenguinModInputs(new Extension()));
 })(Scratch);

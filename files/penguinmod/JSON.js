@@ -1,8 +1,8 @@
 // Name: JSON
 // ID: jgJSON
 // Description: Blocks for working with JSON objects and arrays.
-// By: JeremyGamer13
-// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/9c8e446108b000e6f251d7747931e632bc213d2d/src/extensions/jg_json
+// By: RedMan13, JeremyGamer13
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/jg_json
 // Ported to work outside PenguinMod by Mistium
 // License: MPL-2.0
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -1146,5 +1146,28 @@ class JgJSONBlocks {
     }
 }
 
-Scratch.extensions.register(new JgJSONBlocks());
+// PenguinMod converts every input to the type its block declares before running it. Other editors pass
+// inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+const matchPenguinModInputs = (extension, raw = []) => {
+  const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+  const { blocks, menus = {} } = extension.getInfo();
+  const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+  for (const name of names) {
+    const run = extension[name];
+    if (typeof run !== "function") continue;
+    extension[name] = function (args, util, block) {
+      if (block && block.arguments && !raw.includes(block.opcode)) {
+        for (const [key, input] of Object.entries(block.arguments)) {
+          const type = types[input.type];
+          if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+          args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+        }
+      }
+      return run.call(this, args, util, block);
+    };
+  }
+  return extension;
+};
+
+Scratch.extensions.register(matchPenguinModInputs(new JgJSONBlocks()));
 })(Scratch);

@@ -2,7 +2,7 @@
 // ID: jwDate
 // Description: Date values: now, unix epoch and parsing dates.
 // By: jwklong
-// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/9c8e446108b000e6f251d7747931e632bc213d2d/src/extensions/jwDate
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/jwDate
 // Ported to work outside PenguinMod by Mistium
 // License: MPL-2.0
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -45,14 +45,94 @@
       native,
       // call on each custom value class: class.prototype gets toJSON writing PenguinMod's format
       saveable(Class) {
-        if (native || Class.prototype.toJSON) return;
+        const plain = Class.prototype.toJSON;
+        if (native || (plain && "plain" in plain)) return;
         Class.prototype.toJSON = function () {
           const serializer = runtime.serializers[this.customId];
           return serializer ? { customType: true, typeId: this.customId, serialized: serializer.serialize(this) } : String(this);
         };
+        // what JSON.stringify gives in PenguinMod: the class's own toJSON, if it has one
+        Class.prototype.toJSON.plain = plain;
       },
     };
     return (runtime.pmTypesShim = shim);
+  })();
+
+  // MistWarp/TurboWarp validate projects on load and turn object variable values into "[object Object]"
+  // (sb3fix), so the object format above never survives a reload there. So while saving, custom values are
+  // written as that same JSON inside a string, and such strings become objects again after a project loads.
+  // Guarded separately from the shim so it installs whichever port loads first.
+  (() => {
+    const runtime = Scratch.vm.runtime;
+    if (pmTypes.native || runtime.pmTypesStringSave) return;
+    runtime.pmTypesStringSave = true;
+    const prefix = '{"customType":true,"typeId":"';
+    const encode = (v) => {
+      if (Array.isArray(v)) {
+        const out = v.map(encode);
+        return out.some((x, i) => x !== v[i]) ? out : v;
+      }
+      const serializer = v && typeof v === "object" && runtime.serializers[v.customId];
+      return serializer ? JSON.stringify({ customType: true, typeId: v.customId, serialized: serializer.serialize(v) }) : v;
+    };
+    const decode = (v) => {
+      if (Array.isArray(v)) {
+        const out = v.map(decode);
+        return out.some((x, i) => x !== v[i]) ? out : v;
+      }
+      if (typeof v === "string" && v.startsWith(prefix)) {
+        try {
+          const saved = JSON.parse(v);
+          if (runtime.serializers[saved.typeId]) return runtime.serializers[saved.typeId].deserialize(saved.serialized);
+        } catch {}
+      }
+      return v;
+    };
+    const eachVariable = (fn) => {
+      for (const target of runtime.targets) for (const variable of Object.values(target.variables)) fn(variable);
+    };
+    const toJSON = Scratch.vm.toJSON;
+    Scratch.vm.toJSON = function (...args) {
+      const changed = [];
+      eachVariable((variable) => {
+        const encoded = encode(variable.value);
+        if (encoded !== variable.value) changed.push([variable, variable.value]);
+        variable.value = encoded;
+      });
+      try {
+        return toJSON.apply(this, args);
+      } finally {
+        for (const [variable, value] of changed) variable.value = value;
+      }
+    };
+    const revive = () => eachVariable((variable) => { variable.value = decode(variable.value); });
+    runtime.on("PROJECT_LOADED", revive);
+    const register = runtime.registerSerializer;
+    runtime.registerSerializer = function (...args) {
+      const result = register.apply(this, args);
+      revive();
+      return result;
+    };
+  })();
+
+  // Show custom values as their text in reporter bubbles and monitors, like PenguinMod, instead of as JSON.
+  (() => {
+    const runtime = Scratch.vm.runtime;
+    if (pmTypes.native || runtime.pmTypesReport) return;
+    runtime.pmTypesReport = true;
+    const isCustom = (value) => value && typeof value === "object" && runtime.serializers[value.customId];
+    const { visualReport, requestUpdateMonitor } = runtime;
+    runtime.visualReport = function (...args) {
+      const last = args.length - 1;
+      if (isCustom(args[last])) args[last] = String(args[last]);
+      return visualReport.apply(this, args);
+    };
+    runtime.requestUpdateMonitor = function (monitor) {
+      const isMap = typeof monitor.get === "function";
+      const value = isMap ? monitor.get("value") : monitor.value;
+      if (isCustom(value)) monitor = isMap ? monitor.set("value", String(value)) : { ...monitor, value: String(value) };
+      return requestUpdateMonitor.call(this, monitor);
+    };
   })();
 
   function span(text) {
@@ -175,5 +255,28 @@
       }
   }
 
-  Scratch.extensions.register(new Extension());
+  // PenguinMod converts every input to the type its block declares before running it. Other editors pass
+  // inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+  const matchPenguinModInputs = (extension, raw = []) => {
+    const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+    const { blocks, menus = {} } = extension.getInfo();
+    const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+    for (const name of names) {
+      const run = extension[name];
+      if (typeof run !== "function") continue;
+      extension[name] = function (args, util, block) {
+        if (block && block.arguments && !raw.includes(block.opcode)) {
+          for (const [key, input] of Object.entries(block.arguments)) {
+            const type = types[input.type];
+            if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+            args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+          }
+        }
+        return run.call(this, args, util, block);
+      };
+    }
+    return extension;
+  };
+
+  Scratch.extensions.register(matchPenguinModInputs(new Extension()));
 })(Scratch);
