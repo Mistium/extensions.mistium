@@ -1,8 +1,9 @@
 // Name: Motion Expansion
 // ID: pmMotionExpansion
 // Description: Extra motion blocks: move towards points, touching points/rectangles, fencing and sprite homes.
-// By: PenguinMod team (pm); most blocks from More Motion by NexusKitten (https://github.com/NexusKitten)
-// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/9c8e446108b000e6f251d7747931e632bc213d2d/src/extensions/pm_motionExpansion
+// By: JeremyGamer13
+// Credits: NexusKitten (most blocks, from More Motion)
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/pm_motionExpansion
 // Ported to work outside PenguinMod by Mistium
 // License: MPL-2.0
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -401,5 +402,28 @@
     }
   }
 
-  Scratch.extensions.register(new pmMotionExpansion());
+  // PenguinMod converts every input to the type its block declares before running it. Other editors pass
+  // inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+  const matchPenguinModInputs = (extension, raw = []) => {
+    const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+    const { blocks, menus = {} } = extension.getInfo();
+    const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+    for (const name of names) {
+      const run = extension[name];
+      if (typeof run !== "function") continue;
+      extension[name] = function (args, util, block, ...rest) {
+        if (block && block.arguments && !raw.includes(block.opcode)) {
+          for (const [key, input] of Object.entries(block.arguments)) {
+            const type = types[input.type];
+            if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+            args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+          }
+        }
+        return run.call(this, args, util, block, ...rest);
+      };
+    }
+    return extension;
+  };
+
+  Scratch.extensions.register(matchPenguinModInputs(new pmMotionExpansion()));
 })(Scratch);

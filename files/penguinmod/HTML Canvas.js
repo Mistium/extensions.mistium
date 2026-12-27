@@ -1,8 +1,8 @@
 // Name: HTML Canvas
 // ID: newCanvas
 // Description: Draw onto 2D HTML canvases and show them on sprites.
-// By: G1nX / "gsa"
-// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/9c8e446108b000e6f251d7747931e632bc213d2d/src/extensions/gsa_canvas
+// By: RedMan13
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/gsa_canvas
 // Ported to work outside PenguinMod by Mistium
 // License: MPL-2.0
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
@@ -45,14 +45,37 @@
         native,
         // call on each custom value class: class.prototype gets toJSON writing PenguinMod's format
         saveable(Class) {
-          if (native || Class.prototype.toJSON) return;
+          const plain = Class.prototype.toJSON;
+          if (native || (plain && "plain" in plain)) return;
           Class.prototype.toJSON = function () {
             const serializer = runtime.serializers[this.customId];
             return serializer ? { customType: true, typeId: this.customId, serialized: serializer.serialize(this) } : String(this);
           };
+          // what JSON.stringify gives in PenguinMod: the class's own toJSON, if it has one
+          Class.prototype.toJSON.plain = plain;
         },
       };
       return (runtime.pmTypesShim = shim);
+    })();
+
+    // Show custom values as their text in reporter bubbles and monitors, like PenguinMod, instead of as JSON.
+    (() => {
+      const runtime = Scratch.vm.runtime;
+      if (pmTypes.native || runtime.pmTypesReport) return;
+      runtime.pmTypesReport = true;
+      const isCustom = (value) => value && typeof value === "object" && runtime.serializers[value.customId];
+      const { visualReport, requestUpdateMonitor } = runtime;
+      runtime.visualReport = function (...args) {
+        const last = args.length - 1;
+        if (isCustom(args[last])) args[last] = String(args[last]);
+        return visualReport.apply(this, args);
+      };
+      runtime.requestUpdateMonitor = function (monitor) {
+        const isMap = typeof monitor.get === "function";
+        const value = isMap ? monitor.get("value") : monitor.value;
+        if (isCustom(value)) monitor = isMap ? monitor.set("value", String(value)) : { ...monitor, value: String(value) };
+        return requestUpdateMonitor.call(this, monitor);
+      };
     })();
 
     // from scratch-vm/src/util/uid.js
@@ -453,6 +476,7 @@
                             },
                             value: {
                                 type: Scratch.ArgumentType.STRING,
+                                exemptFromNormalization: true,
                                 defaultValue: 'source-over'
                             }
                         },
@@ -941,6 +965,7 @@
                             },
                             controlPoints: {
                                 type: Scratch.ArgumentType.STRING,
+                                exemptFromNormalization: true,
                                 defaultValue: "[0, 0]",
                                 nodes: 2
                             },
@@ -1735,5 +1760,28 @@
         }
     }
 
-    Scratch.extensions.register(new canvas());
+    // PenguinMod converts every input to the type its block declares before running it. Other editors pass
+    // inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+    const matchPenguinModInputs = (extension, raw = []) => {
+      const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+      const { blocks, menus = {} } = extension.getInfo();
+      const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+      for (const name of names) {
+        const run = extension[name];
+        if (typeof run !== "function") continue;
+        extension[name] = function (args, util, block, ...rest) {
+          if (block && block.arguments && !raw.includes(block.opcode)) {
+            for (const [key, input] of Object.entries(block.arguments)) {
+              const type = types[input.type];
+              if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+              args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+            }
+          }
+          return run.call(this, args, util, block, ...rest);
+        };
+      }
+      return extension;
+    };
+
+    Scratch.extensions.register(matchPenguinModInputs(new canvas()));
 })(Scratch);

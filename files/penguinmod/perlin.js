@@ -1,3 +1,13 @@
+// Name: Perlin Noise
+// ID: iygPerlin
+// Description: Seeded random, Perlin and simplex noise.
+// By: Ianyourgod
+// Credits: noise code from p5.js, mersenne-twister, simplex-noise by Jonas Wagner
+// Original: https://github.com/PenguinMod/PenguinMod-Vm/tree/b57dd370602d2d7b800df7811f8144154e372141/src/extensions/iyg_perlin_noise
+// Ported to work outside PenguinMod by Mistium
+// License: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+
 (function (Scratch) {
     'use strict';
 
@@ -66,11 +76,8 @@
             y ^= (y << 15) & 0xefc60000;
             y ^= y >>> 18;
 
-            return y >>> 0;
-        }
-
-        random() {
-            return this.random_incl() * (1.0 / 4294967296.0);
+            // Scaled to 0-1 with both ends included, like the mersenne-twister package PenguinMod uses
+            return (y >>> 0) * (1.0 / 4294967295.0);
         }
     }
 
@@ -487,12 +494,35 @@
             const z = Scratch.Cast.toNumber(args.Z);
             if (this.simplex == null || this.simplexSeed !== seed) {
                 const generator = new MersenneTwister(seed);
-                this.simplex = new SimplexNoise(generator.random.bind(generator));
+                this.simplex = new SimplexNoise(generator.random_incl.bind(generator));
                 this.simplexSeed = seed;
             }
             return this.simplex.noise3D(x, y, z);
         }
     }
 
-    Scratch.extensions.register(new iygPerlin());
+    // PenguinMod converts every input to the type its block declares before running it. Other editors pass
+    // inputs as they are, so do the same conversion here. Blocks in "raw" are compiled in PenguinMod, which skips it.
+    const matchPenguinModInputs = (extension, raw = []) => {
+      const types = { Boolean: "boolean", angle: "number", number: "number", note: "number", string: "string", color: "string", matrix: "string" };
+      const { blocks, menus = {} } = extension.getInfo();
+      const names = new Set(blocks.filter((block) => block && block.opcode).map((block) => block.func || block.opcode));
+      for (const name of names) {
+        const run = extension[name];
+        if (typeof run !== "function") continue;
+        extension[name] = function (args, util, block, ...rest) {
+          if (block && block.arguments && !raw.includes(block.opcode)) {
+            for (const [key, input] of Object.entries(block.arguments)) {
+              const type = types[input.type];
+              if (!type || typeof args[key] === type || input.exemptFromNormalization || menus[input.menu]?.variableType) continue;
+              args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
+            }
+          }
+          return run.call(this, args, util, block, ...rest);
+        };
+      }
+      return extension;
+    };
+
+    Scratch.extensions.register(matchPenguinModInputs(new iygPerlin()));
 })(Scratch);
