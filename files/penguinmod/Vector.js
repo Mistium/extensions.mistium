@@ -254,11 +254,7 @@
   class Extension {
     constructor() {
       vm.jwVector = Vector;
-      this.stretches = new Map();
-      vm.runtime.on("targetWasCreated", (target, source) => {
-        if (source && this.stretches.has(source.id)) this.stretches.set(target.id, this.stretches.get(source.id));
-      });
-      vm.runtime.on("targetWasRemoved", (target) => this.stretches.delete(target.id));
+      this.stretches = new WeakMap();
       vm.runtime.registerSerializer(
         "jwVector",
         (v) => [v.x, v.y],
@@ -544,15 +540,29 @@
       util.target.setXY(VECTOR.x, VECTOR.y);
     }
 
+    // clones and duplicated sprites keep the stretch of the sprite they came from, like in PenguinMod
+    _rememberStretch(target, stretch) {
+      if (!this.stretches.has(target)) {
+        const { makeClone, duplicate } = target;
+        const copyTo = (copy) => {
+          if (copy) this._rememberStretch(copy, this.stretches.get(target));
+          return copy;
+        };
+        target.makeClone = (...args) => copyTo(makeClone.apply(target, args));
+        target.duplicate = (...args) => duplicate.apply(target, args).then(copyTo);
+      }
+      this.stretches.set(target, stretch);
+    }
+
     getStretch({}, util) {
       // PenguinMod-only: sprite stretch. Elsewhere it is remembered but doesn't change how the sprite looks
-      return new Vector.Type(...(util.target.stretch ?? this.stretches.get(util.target.id) ?? [100, 100]));
+      return new Vector.Type(...(util.target.stretch ?? this.stretches.get(util.target) ?? [100, 100]));
     }
 
     setStretch({ VECTOR }, util) {
       VECTOR = Vector.Type.toVector(VECTOR);
       if (typeof util.target.setStretch === "function") util.target.setStretch(VECTOR.x, VECTOR.y);
-      else this.stretches.set(util.target.id, [VECTOR.x, VECTOR.y]);
+      else this._rememberStretch(util.target, [VECTOR.x, VECTOR.y]);
     }
 
     getMouse({}, util) {
