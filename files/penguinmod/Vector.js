@@ -255,6 +255,10 @@
     constructor() {
       vm.jwVector = Vector;
       this.stretches = new Map();
+      vm.runtime.on("targetWasCreated", (target, source) => {
+        if (source && this.stretches.has(source.id)) this.stretches.set(target.id, this.stretches.get(source.id));
+      });
+      vm.runtime.on("targetWasRemoved", (target) => this.stretches.delete(target.id));
       vm.runtime.registerSerializer(
         "jwVector",
         (v) => [v.x, v.y],
@@ -565,7 +569,7 @@
     for (const name of names) {
       const run = extension[name];
       if (typeof run !== "function") continue;
-      extension[name] = function (args, util, block) {
+      extension[name] = function (args, util, block, ...rest) {
         if (block && block.arguments && !raw.includes(block.opcode)) {
           for (const [key, input] of Object.entries(block.arguments)) {
             const type = types[input.type];
@@ -573,7 +577,7 @@
             args[key] = Scratch.Cast[{ boolean: "toBoolean", number: "toNumber", string: "toString" }[type]](args[key]);
           }
         }
-        return run.call(this, args, util, block);
+        return run.call(this, args, util, block, ...rest);
       };
     }
     return extension;
