@@ -59,10 +59,11 @@
         seq: null,
         sessionId: null,
         resumeUrl: null,
-        heartbeatAcked: true,
-        rateLimited: false,
-        rateLimitReset: 0
+        heartbeatAcked: true
       };
+      this._resetRequests();
+      Scratch.vm?.runtime?.on?.('PROJECT_STOP_ALL', () => this._resetRequests());
+      Scratch.vm?.runtime?.on?.('RUNTIME_DISPOSED', () => this._resetRequests());
     }
 
     getInfo() {
@@ -517,6 +518,7 @@
     setToken({ TOKEN }) {
       const token = util.s(TOKEN);
       if (token !== this.token) {
+        this._resetRequests(true);
         this.dmChannels.clear();
         this.commands = null;
       }
@@ -534,6 +536,7 @@
     }
 
     disconnectFromDiscord() {
+      this._resetRequests();
       clearInterval(this.conn.heartbeatTimer);
       clearTimeout(this.conn.reconnectTimer);
       this.conn.heartbeatTimer = null;
@@ -565,6 +568,7 @@
         const timer = setTimeout(done, 10000);
         function done() {
           clearTimeout(timer);
+          rest.controllers.delete(controller);
           resolve();
         }
         this.guildWaiters.push(done);
@@ -912,53 +916,112 @@
     //                API Requests
     // ==============================================
     
-    async _apiRequest(endpoint, options = {}) {
-      if (!this.token) return Promise.reject('No token');
-      
-      if (this.conn.rateLimited) {
-        const now = Date.now();
-        if (now < this.conn.rateLimitReset) {
-          await new Promise(r => setTimeout(r, this.conn.rateLimitReset - now + 100));
-          this.conn.rateLimited = false;
-        }
+    _resetRequests(newToken = false) {
+      // Invalidate queued work without clearing a cooldown on project restart.
+      // Abort any pending preflight too. Already delivered sends cannot be undone.
+      if (this.rest) {
+        for (const controller of this.rest.controllers) controller.abort();
       }
+      const previous = newToken ? null : this.rest;
+      this.rest = {
+        tail: Promise.resolve(), pending: 0, controllers: new Set(),
+        nextSend: previous?.nextSend || 0, until: previous?.until || 0
+      };
+    }
 
+    async _apiRequest(endpoint, options = {}) {
+      if (!this.token) throw new Error('No token');
+
+      const rest = this.rest;
+      const limited = Symbol('rate limited');
+      const method = options.method || 'GET';
+      const send = method === 'POST' && /^\/channels\/[^/]+\/messages$/.test(endpoint);
+      const expires = Date.now() + 15000;
       const fetchOpts = {
-        method: options.method || 'GET',
+        method,
         headers: {
           'Authorization': `Bot ${this.token}`,
           'Content-Type': 'application/json'
         }
       };
-      
       if (options.body) fetchOpts.body = JSON.stringify(options.body);
-      
-      try {
-        const response = await fetch(`${API}${endpoint}`, fetchOpts);
-        
+
+      const checkSession = () => {
+        if (rest !== this.rest) throw new Error('Discord request cancelled');
+      };
+      const readResponse = async (signal) => {
+        const response = await fetch(`${API}${endpoint}`, { ...fetchOpts, signal });
+        checkSession();
         if (response.status === 429) {
-          const data = await response.json();
-          this.conn.rateLimited = true;
-          this.conn.rateLimitReset = Date.now() + (data.retry_after * 1000);
-          return this._apiRequest(endpoint, options);
+          const data = await response.json().catch(() => null);
+          checkSession();
+          const seconds = Math.max(Number(data?.retry_after) || 0,
+            Number(response.headers.get('retry-after')) || 0);
+          const delay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
+          rest.until = Math.max(rest.until, Date.now() + delay + 100);
+          return limited;
         }
-        
-        if (response.ok) {
-          if (options.method === 'DELETE' || response.headers.get('content-length') === '0') {
-            return { success: true };
-          }
-          return await response.json().catch(() => ({ success: true }));
+        if (!response.ok) {
+          throw await response.json().catch(() => ({
+            status: response.status,
+            message: response.statusText
+          }));
         }
-        
-        const error = await response.json().catch(() => ({ 
-          status: response.status, 
-          message: response.statusText 
-        }));
-        return Promise.reject(error);
-      } catch (err) {
-        util.err('API req failed:', err);
-        return Promise.reject(err);
+        if (method === 'DELETE' || response.headers.get('content-length') === '0') {
+          return { success: true };
+        }
+        const data = await response.json().catch(err => {
+          if (signal.aborted) throw err;
+          return { success: true };
+        });
+        checkSession();
+        return data;
+      };
+
+      const attempt = async () => {
+        checkSession();
+        const remaining = expires - Date.now();
+        if (remaining <= 0) throw new Error('Discord request expired');
+        const controller = new AbortController();
+        rest.controllers.add(controller);
+        const timer = setTimeout(() => controller.abort(), remaining);
+        try {
+          if (send) rest.nextSend = Date.now() + 250;
+          return await readResponse(controller.signal);
+        } finally {
+          clearTimeout(timer);
+          rest.controllers.delete(controller);
+        }
+      };
+
+      // Ordinary requests can run in parallel. Queue sends and retries together
+      // so a single cooldown never wakes a crowd of simultaneous retries.
+      let attempts = 2;
+      if (!send && Date.now() >= rest.until) {
+        const result = await attempt();
+        if (result !== limited) return result;
+        attempts--;
       }
+      if (rest.pending >= 10) throw new Error('Discord request queue full');
+      rest.pending++;
+      const run = async () => {
+        for (let i = 0; i < attempts; i++) {
+          while (true) {
+            checkSession();
+            const ready = Math.max(rest.until, send ? rest.nextSend : 0);
+            const now = Date.now();
+            if (Math.max(ready, now) >= expires) throw new Error('Discord request expired');
+            if (ready <= now) break;
+            await new Promise(resolve => setTimeout(resolve, ready - now));
+          }
+          const result = await attempt();
+          if (result !== limited) return result;
+        }
+        throw new Error('Discord rate limit reached');
+      };
+      const request = rest.tail.then(run).finally(() => { rest.pending--; });
+      rest.tail = request.catch(() => {});
+      return request;
     }
 
     // ==============================================
@@ -1019,6 +1082,7 @@
 
     async sendDirectMessage({ USER_ID, MESSAGE }) {
       const userId = util.s(USER_ID);
+      const rest = this.rest;
       try {
         // the DM channel for a user never changes, so only open it once
         if (!this.dmChannels.has(userId)) {
@@ -1026,6 +1090,7 @@
             method: 'POST',
             body: { recipient_id: userId }
           });
+          if (rest !== this.rest) return;
           if (!data.id) throw new Error('Failed to create DM');
           this.dmChannels.set(userId, data.id);
         }
