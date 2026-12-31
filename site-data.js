@@ -19,7 +19,7 @@ window.extensionSiteData = {
     "WebsocketPlus.js": "5",
     "roturVoice.js": "2",
     "Async Skins.js": "2",
-    "DiscordBot.js": "3",
+    "DiscordBot.js": "4",
     "Github.js": "2",
     "HTMLInputs.js": "2",
     "Camera.js": "2",
@@ -45,7 +45,7 @@ window.extensionSiteData = {
     "xml.js": "2",
     "Timing.js": "1",
     "Databases.js": "1",
-    "OriginChats.js": "2"
+    "OriginChats.js": "2.1"
   },
   "metadata": {
     "extensions": [
@@ -588,21 +588,6 @@ window.extensionSiteData = {
         ],
         "featured": false,
         "filename": "Microphone Stream.js"
-      },
-      {
-        "slug": "originosl",
-        "id": "originOSL",
-        "name": "originOSL",
-        "description": "Run OSL code in the originOSL environment through the live embed system",
-        "image": "images/originOSL.png",
-        "by": [
-          {
-            "name": "Mistium",
-            "link": "https://github.com/Mistium"
-          }
-        ],
-        "featured": false,
-        "filename": "originOSL.js"
       },
       {
         "slug": "random",

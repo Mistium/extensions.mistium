@@ -541,21 +541,6 @@
       "filename": "Microphone Stream.js"
     },
     {
-      "slug": "originosl",
-      "id": "originOSL",
-      "name": "originOSL",
-      "description": "Run OSL code in the originOSL environment through the live embed system",
-      "image": "images/originOSL.png",
-      "by": [
-        {
-          "name": "Mistium",
-          "link": "https://github.com/Mistium"
-        }
-      ],
-      "featured": false,
-      "filename": "originOSL.js"
-    },
-    {
       "slug": "random",
       "id": "Random",
       "name": "Random",
